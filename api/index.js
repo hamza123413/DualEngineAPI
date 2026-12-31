@@ -153,9 +153,50 @@ export default async function handler(req, res) {
       }
 
       case "stream_sources": {
-        sendJson(res, 501, {
-          status: "not_configured",
-          message: "Streaming providers are not included. Connect a source you own or are authorized to distribute."
+        // VidAPI embed integration. This returns an embed URL; it does not
+        // host video files or guarantee that a title is available.
+        const mediaType = type === "tv" ? "tv" : "movie";
+        const contentId = String(id).trim();
+        const seasonNumber = String(req.query.season || s || "1").trim();
+        const episodeNumber = String(req.query.episode || "1").trim();
+
+        // Accept numeric TMDB IDs and IMDb IDs (tt-prefixed).
+        if (!/^\\d+$/.test(contentId) && !/^tt\\d+$/.test(contentId)) {
+          sendJson(res, 400, {
+            status: "error",
+            message: "A valid numeric TMDB ID or tt-prefixed IMDb ID is required."
+          });
+          return;
+        }
+
+        let embedUrl;
+        if (mediaType === "tv") {
+          if (!/^\\d+$/.test(seasonNumber) || !/^\\d+$/.test(episodeNumber) ||
+              Number(seasonNumber) < 1 || Number(episodeNumber) < 1) {
+            sendJson(res, 400, {
+              status: "error",
+              message: "Valid season and episode numbers are required for TV."
+            });
+            return;
+          }
+          embedUrl = `https://vaplayer.ru/embed/tv/${encodeURIComponent(contentId)}/${seasonNumber}/${episodeNumber}`;
+        } else {
+          embedUrl = `https://vaplayer.ru/embed/movie/${encodeURIComponent(contentId)}`;
+        }
+
+        const server = {
+          label: "VidAPI",
+          icon: "play-circle",
+          data: Buffer.from(embedUrl, "utf8").toString("base64")
+        };
+
+        sendJson(res, 200, {
+          status: "success",
+          type: mediaType,
+          id: contentId,
+          season: mediaType === "tv" ? Number(seasonNumber) : null,
+          episode: mediaType === "tv" ? Number(episodeNumber) : null,
+          servers: [server]
         });
         return;
       }
@@ -163,7 +204,7 @@ export default async function handler(req, res) {
       default:
         sendJson(res, 400, {
           status: "error",
-          message: "Unknown action. Supported: discover, search, details, season_details."
+          message: "Unknown action. Supported: discover, search, details, season_details, stream_sources."
         });
         return;
     }
