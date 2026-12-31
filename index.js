@@ -1,0 +1,178 @@
+const TMDB_BASE_URL = "https://api.themoviedb.org/3";
+
+const ALLOWED_ORIGINS = new Set([
+  "https://patipatniourpanga.blogspot.com",
+  "https://www.patipatniourpanga.blogspot.com",
+  "https://ciny.online",
+  "https://www.ciny.online",
+]);
+
+const memoryCache = new Map();
+
+function sendJson(res, status, body) {
+  res.status(status).setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  res.end(JSON.stringify(body));
+}
+
+function getCached(key, ttlMs) {
+  const item = memoryCache.get(key);
+  if (!item) return null;
+  if (Date.now() - item.savedAt > ttlMs) {
+    memoryCache.delete(key);
+    return null;
+  }
+  return item.value;
+}
+
+function saveCached(key, value) {
+  memoryCache.set(key, { value, savedAt: Date.now() });
+  // Keep the per-instance cache bounded.
+  if (memoryCache.size > 250) {
+    const oldestKey = memoryCache.keys().next().value;
+    memoryCache.delete(oldestKey);
+  }
+}
+
+async function tmdb(endpoint, params = {}) {
+  const apiKey = process.env.TMDB_API_KEY;
+  if (!apiKey) {
+    const error = new Error("TMDB_API_KEY is not configured in Vercel Environment Variables.");
+    error.statusCode = 500;
+    throw error;
+  }
+
+  const url = new URL(`${TMDB_BASE_URL}${endpoint}`);
+  url.searchParams.set("api_key", apiKey);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") {
+      url.searchParams.set(key, String(value));
+    }
+  }
+
+  const response = await fetch(url, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(data?.status_message || `TMDB returned HTTP ${response.status}`);
+    error.statusCode = response.status;
+    throw error;
+  }
+  return data;
+}
+
+export default async function handler(req, res) {
+  const origin = req.headers.origin || "";
+  if (ALLOWED_ORIGINS.has(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  }
+
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+  if (req.method !== "GET") {
+    sendJson(res, 405, { status: "error", message: "Method not allowed. Use GET." });
+    return;
+  }
+
+  const { action = "", id = "", page = "1", query = "", type = "movie",
+    sort = "popularity.desc", genre = "", year = "", s = "1" } = req.query;
+
+  try {
+    let data;
+    let cacheKey;
+    let ttl = 0;
+
+    switch (action) {
+      case "discover": {
+        const mediaType = type === "tv" ? "tv" : "movie";
+        cacheKey = `discover:${mediaType}:${page}:${sort}:${genre}:${year}`;
+        ttl = 60 * 60 * 1000;
+        data = getCached(cacheKey, ttl);
+        if (!data) {
+          const params = { page, language: "en-US", sort_by: sort, include_adult: false, with_genres: genre };
+          if (year) params[mediaType === "tv" ? "first_air_date_year" : "primary_release_year"] = year;
+          data = await tmdb(`/discover/${mediaType}`, params);
+          saveCached(cacheKey, data);
+        }
+        break;
+      }
+
+      case "search": {
+        if (!String(query).trim()) {
+          sendJson(res, 400, { status: "error", message: "query is required." });
+          return;
+        }
+        data = await tmdb("/search/multi", { query, include_adult: false });
+        if (Array.isArray(data.results)) {
+          data.results = data.results.filter(item =>
+            item.media_type === "movie" || item.media_type === "tv"
+          );
+        }
+        break;
+      }
+
+      case "details": {
+        if (!/^\d+$/.test(String(id))) {
+          sendJson(res, 400, { status: "error", message: "A valid TMDB id is required." });
+          return;
+        }
+        const mediaType = type === "tv" ? "tv" : "movie";
+        cacheKey = `details:${mediaType}:${id}`;
+        ttl = 24 * 60 * 60 * 1000;
+        data = getCached(cacheKey, ttl);
+        if (!data) {
+          data = await tmdb(`/${mediaType}/${id}`, {
+            append_to_response: "videos,credits,similar,recommendations",
+          });
+          saveCached(cacheKey, data);
+        }
+        break;
+      }
+
+      case "season_details": {
+        if (!/^\d+$/.test(String(id)) || !/^\d+$/.test(String(s))) {
+          sendJson(res, 400, { status: "error", message: "Valid TV id and season number are required." });
+          return;
+        }
+        cacheKey = `season:${id}:${s}`;
+        ttl = 24 * 60 * 60 * 1000;
+        data = getCached(cacheKey, ttl);
+        if (!data) {
+          data = await tmdb(`/tv/${id}/season/${s}`);
+          saveCached(cacheKey, data);
+        }
+        break;
+      }
+
+      case "stream_sources": {
+        sendJson(res, 501, {
+          status: "not_configured",
+          message: "Streaming providers are not included. Connect a source you own or are authorized to distribute."
+        });
+        return;
+      }
+
+      default:
+        sendJson(res, 400, {
+          status: "error",
+          message: "Unknown action. Supported: discover, search, details, season_details."
+        });
+        return;
+    }
+
+    sendJson(res, 200, data);
+  } catch (error) {
+    sendJson(res, error.statusCode || 502, {
+      status: "error",
+      message: error.message || "API request failed."
+    });
+  }
+}
