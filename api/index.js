@@ -145,15 +145,40 @@ export default async function handler(req, res) {
         break;
       }
       case "stream_sources": {
-        // VidAPI embed integration. This returns an embed URL; it does not
-        // host video files or guarantee that a title is available.
-        const mediaType = type === "tv" ? "tv" : "movie";
+        // Returns authorized third-party embed URLs. This API does not host video.
+        const requestedType = String(type || "movie").toLowerCase();
         const contentId = String(id ?? "").trim();
         const seasonNumber = String(req.query.season || s || "1").trim();
         const episodeNumber = String(req.query.episode || "1").trim();
+        const servers = [];
 
-        // Accept numeric TMDB IDs and IMDb IDs (tt-prefixed).
-        // IMPORTANT: use \d here, not \\d.
+        // AniList uses its own numeric ID and an absolute episode number.
+        if (requestedType === "anilist") {
+          if (!/^\d+$/.test(contentId) || !/^\d+$/.test(episodeNumber) || Number(episodeNumber) < 1) {
+            sendJson(res, 400, {
+              status: "error",
+              message: "A valid numeric AniList ID and episode number are required."
+            });
+            return;
+          }
+          const aniListUrl = `https://embed.vidrift.net/embed/anilist/${encodeURIComponent(contentId)}/${episodeNumber}`;
+          servers.push({
+            label: "Vidrift Anime",
+            icon: "play-circle",
+            data: Buffer.from(aniListUrl, "utf8").toString("base64")
+          });
+          sendJson(res, 200, {
+            status: "success",
+            type: "anilist",
+            id: contentId,
+            episode: Number(episodeNumber),
+            servers
+          });
+          return;
+        }
+
+        const mediaType = requestedType === "tv" ? "tv" : "movie";
+        // Accept numeric TMDB IDs and IMDb IDs (tt-prefixed) for VidAPI.
         if (!/^\d+$/.test(contentId) && !/^tt\d+$/.test(contentId)) {
           sendJson(res, 400, {
             status: "error",
@@ -162,7 +187,6 @@ export default async function handler(req, res) {
           return;
         }
 
-        let embedUrl;
         if (mediaType === "tv") {
           if (!/^\d+$/.test(seasonNumber) || !/^\d+$/.test(episodeNumber) ||
               Number(seasonNumber) < 1 || Number(episodeNumber) < 1) {
@@ -172,15 +196,20 @@ export default async function handler(req, res) {
             });
             return;
           }
-          embedUrl = `https://vaplayer.ru/embed/tv/${encodeURIComponent(contentId)}/${seasonNumber}/${episodeNumber}`;
+          const vidApiUrl = `https://vaplayer.ru/embed/tv/${encodeURIComponent(contentId)}/${seasonNumber}/${episodeNumber}`;
+          const vidriftUrl = `https://embed.vidrift.net/embed/tv/${encodeURIComponent(contentId)}/${seasonNumber}/${episodeNumber}`;
+          servers.push(
+            { label: "VidAPI", icon: "play-circle", data: Buffer.from(vidApiUrl, "utf8").toString("base64") },
+            { label: "Vidrift", icon: "play-circle", data: Buffer.from(vidriftUrl, "utf8").toString("base64") }
+          );
         } else {
-          embedUrl = `https://vaplayer.ru/embed/movie/${encodeURIComponent(contentId)}`;
+          const vidApiUrl = `https://vaplayer.ru/embed/movie/${encodeURIComponent(contentId)}`;
+          const vidriftUrl = `https://embed.vidrift.net/embed/movie/${encodeURIComponent(contentId)}`;
+          servers.push(
+            { label: "VidAPI", icon: "play-circle", data: Buffer.from(vidApiUrl, "utf8").toString("base64") },
+            { label: "Vidrift", icon: "play-circle", data: Buffer.from(vidriftUrl, "utf8").toString("base64") }
+          );
         }
-        const server = {
-          label: "VidAPI",
-          icon: "play-circle",
-          data: Buffer.from(embedUrl, "utf8").toString("base64")
-        };
 
         sendJson(res, 200, {
           status: "success",
@@ -188,7 +217,7 @@ export default async function handler(req, res) {
           id: contentId,
           season: mediaType === "tv" ? Number(seasonNumber) : null,
           episode: mediaType === "tv" ? Number(episodeNumber) : null,
-          servers: [server]
+          servers
         });
         return;
       }
