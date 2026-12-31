@@ -41,7 +41,6 @@ async function tmdb(endpoint, params = {}) {
     error.statusCode = 500;
     throw error;
   }
-
   const url = new URL(`${TMDB_BASE_URL}${endpoint}`);
   url.searchParams.set("api_key", apiKey);
   for (const [key, value] of Object.entries(params)) {
@@ -54,7 +53,6 @@ async function tmdb(endpoint, params = {}) {
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(10000),
   });
-
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(data?.status_message || `TMDB returned HTTP ${response.status}`);
@@ -72,7 +70,6 @@ export default async function handler(req, res) {
     res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   }
-
   if (req.method === "OPTIONS") {
     res.status(204).end();
     return;
@@ -89,7 +86,6 @@ export default async function handler(req, res) {
     let data;
     let cacheKey;
     let ttl = 0;
-
     switch (action) {
       case "discover": {
         const mediaType = type === "tv" ? "tv" : "movie";
@@ -104,7 +100,6 @@ export default async function handler(req, res) {
         }
         break;
       }
-
       case "search": {
         if (!String(query).trim()) {
           sendJson(res, 400, { status: "error", message: "query is required." });
@@ -118,7 +113,6 @@ export default async function handler(req, res) {
         }
         break;
       }
-
       case "details": {
         if (!/^\d+$/.test(String(id))) {
           sendJson(res, 400, { status: "error", message: "A valid TMDB id is required." });
@@ -136,7 +130,6 @@ export default async function handler(req, res) {
         }
         break;
       }
-
       case "season_details": {
         if (!/^\d+$/.test(String(id)) || !/^\d+$/.test(String(s))) {
           sendJson(res, 400, { status: "error", message: "Valid TV id and season number are required." });
@@ -151,17 +144,17 @@ export default async function handler(req, res) {
         }
         break;
       }
-
       case "stream_sources": {
         // VidAPI embed integration. This returns an embed URL; it does not
         // host video files or guarantee that a title is available.
         const mediaType = type === "tv" ? "tv" : "movie";
-        const contentId = String(id).trim();
+        const contentId = String(id ?? "").trim();
         const seasonNumber = String(req.query.season || s || "1").trim();
         const episodeNumber = String(req.query.episode || "1").trim();
 
         // Accept numeric TMDB IDs and IMDb IDs (tt-prefixed).
-        if (!/^\\d+$/.test(contentId) && !/^tt\\d+$/.test(contentId)) {
+        // IMPORTANT: use \d here, not \\d.
+        if (!/^\d+$/.test(contentId) && !/^tt\d+$/.test(contentId)) {
           sendJson(res, 400, {
             status: "error",
             message: "A valid numeric TMDB ID or tt-prefixed IMDb ID is required."
@@ -171,7 +164,7 @@ export default async function handler(req, res) {
 
         let embedUrl;
         if (mediaType === "tv") {
-          if (!/^\\d+$/.test(seasonNumber) || !/^\\d+$/.test(episodeNumber) ||
+          if (!/^\d+$/.test(seasonNumber) || !/^\d+$/.test(episodeNumber) ||
               Number(seasonNumber) < 1 || Number(episodeNumber) < 1) {
             sendJson(res, 400, {
               status: "error",
@@ -183,7 +176,6 @@ export default async function handler(req, res) {
         } else {
           embedUrl = `https://vaplayer.ru/embed/movie/${encodeURIComponent(contentId)}`;
         }
-
         const server = {
           label: "VidAPI",
           icon: "play-circle",
@@ -200,7 +192,6 @@ export default async function handler(req, res) {
         });
         return;
       }
-
       default:
         sendJson(res, 400, {
           status: "error",
